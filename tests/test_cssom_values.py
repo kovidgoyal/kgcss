@@ -209,6 +209,16 @@ def test_text_without(value: str, index: int, expected: str) -> None:
         ('url(x.png) no-repeat', {0: 'url("y.png")'}, 'url("y.png") no-repeat'),
         ('\\31  a', {0: 'b'}, 'b a'),  # the space ending the escape is part of the component
         ('U+0-7F, U+100', {1: 'U+200'}, 'U+0-7F, U+200'),
+        # A replacement that would merge with a neighbour written next to it gets a space
+        ('"a"b', {0: 'x'}, 'x b'),
+        ('"a"b', {1: 'c'}, '"a"c'),  # a string and an identifier do not merge
+        ('"a"b', {0: '"x"', 1: 'y'}, '"x"y'),
+        ('"a"b', {0: 'x', 1: 'y'}, 'x y'),
+        ('"a"b', {0: '\\31'}, '\\31  b'),  # a hex escape absorbs one space
+        ('1px/2px', {1: '*x'}, '1px/ *x'),  # no comment
+        ('1px/2px', {0: '1px/'}, '1px//2px'),  # // is no comment
+        ('1px*2px', {0: 'a/'}, 'a/ *2px'),
+        ('1px,2px', {1: '3px'}, '1px,3px'),
     ],
 )
 def test_text_with(value: str, replacements: dict[int, str], expected: str) -> None:

@@ -20,6 +20,7 @@ from kgcss.supports import (
     parse_supports_condition,
 )
 from kgcss.syntax import AtRule, Declaration, QualifiedRule, Token
+from kgcss.tokenizer import ParseError
 
 CSS_WHITESPACE = ' \t\n\r\f'
 # Rules built by the API rather than parsed have no sheet state, and so no sheet lock: this one guards the
@@ -562,7 +563,7 @@ def adopt_block(rule: Rule, value: str | DeclarationBlock) -> DeclarationBlock:
 class LazyBlockRule(Rule):
     """A rule whose block (declarations and, for some rules, nested rules) is parsed on first access."""
 
-    __slots__ = ('_block_owner', '_declaration_items', '_rules', '_style')
+    __slots__ = ('_block_errors', '_block_owner', '_declaration_items', '_rules', '_style')
 
     def __init__(self) -> None:
         super().__init__()
@@ -570,6 +571,8 @@ class LazyBlockRule(Rule):
         self._block_owner: QualifiedRule | AtRule | None = None
         # The parsed declarations and comments, until style is built from them
         self._declaration_items: Sequence[Declaration | Token] = ()
+        # The parse errors of the block, for the errors of style, until it is built
+        self._block_errors: Sequence[ParseError] = ()
         # None until the block is parsed. Then the nested rules, or an empty tuple if there are none:
         # most blocks have none, and not creating a RuleList for them saves time and memory.
         self._rules: RuleList | tuple[()] | None = None
@@ -592,6 +595,9 @@ class LazyBlockRule(Rule):
             if self._style is None:
                 self._style = block_from_nodes(self._declaration_items, self)
                 self._declaration_items = ()
+                if self._block_errors:
+                    self._style.errors = list(self._block_errors)
+                    self._block_errors = ()
             return self._style
 
     @style.setter
@@ -617,7 +623,7 @@ class LazyBlockRule(Rule):
             if block is None or self._state is None:
                 rules = ()
             else:
-                items, children = _build.build_block(self, block, self._state)
+                items, children, self._block_errors = _build.build_block(self, block, self._state)
                 self._declaration_items = items
                 rules = RuleList(children, self) if children else ()
             self._rules = rules

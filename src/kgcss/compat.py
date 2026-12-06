@@ -299,7 +299,8 @@ class CSSStyleRule(CSSGroupingRule[StyleRule]):
     """A style rule. cssRules has the rules nested in it (CSS nesting).
 
     Construct one as in css_parser, CSSStyleRule(selectorText=None, style=None), where style is a
-    CSSStyleDeclaration, which stays live, or the text of the declarations. The selector can be empty,
+    CSSStyleDeclaration, which stays live (unless it is the style of another rule: then the rule gets a
+    copy, as when assigning style), or the text of the declarations. The selector can be empty,
     as for the rule of a style attribute. Or construct the view of a StyleRule, CSSStyleRule(rule).
 
     >>> style = CSSStyleDeclaration('color: red')
@@ -689,9 +690,10 @@ VENDOR_PREFIX: Final = re.compile(r'-[a-z0-9]+-')
 
 def is_known_property(name: str) -> bool:
     """Whether name is a property known to kgcss's value grammar or, as for stylelint's
-    property-no-unknown, to css-tree. A custom property or a name with a vendor prefix is known."""
+    property-no-unknown, to css-tree. A custom property or a name with a vendor prefix is known. The
+    @font-face descriptors of the grammar are not properties."""
     name = name.lower()
-    if name.startswith('--') or name in PROPERTIES or VENDOR_PREFIX.match(name):
+    if name.startswith('--') or VENDOR_PREFIX.match(name) or (name in PROPERTIES and name not in FONT_FACE_CHECKED):
         return True
     from kgcss._css_data import CSS_TREE_PROPERTIES, PREVIOUSLY_KNOWN_PROPERTIES
 
@@ -723,26 +725,81 @@ def property_is_valid(prop: KProperty) -> bool:
     return not (longhands(name) and expand_shorthand(name, value) is None)
 
 
+class ComponentSlots:
+    """The components of a property's value, as the Values of a PropertyValue see them. Each component
+    has a token, which stays with it when assigning the cssText of a Value adds or removes components
+    before it, so that every Value still finds its own component."""
+
+    __slots__ = ('next_token', 'parsed', 'prop', 'tokens')
+
+    def __init__(self, prop: KProperty) -> None:
+        self.prop = prop
+        self.parsed = prop.parsed_value
+        self.tokens = list(range(len(self.parsed)))
+        self.next_token = len(self.tokens)
+
+    @property
+    def current(self) -> bool:
+        """Whether the property's value is still the one these slots describe"""
+        return self.prop.parsed_value is self.parsed
+
+    def replace(self, token: int, text: str) -> Component | None:
+        """Replace the component of token with text, or remove it, with a separator next to it, if text is
+        empty. Returns the new component, None if it was removed."""
+        if not self.current:
+            raise ValueError('The value of the property was changed after this Value was read')
+        try:
+            i = self.tokens.index(token)
+        except ValueError:
+            raise ValueError('The component of this Value was removed') from None
+        before = self.parsed
+        removing = not text.strip(' \t\n\r\f')
+        self.prop.value = before.text_without(i) if removing else before.text_with({i: text})
+        after = self.parsed = self.prop.parsed_value
+        added = len(after) - len(before)
+        if added < 0:
+            del self.tokens[i : i - added]
+            return None
+        self.tokens[i + 1 : i + 1] = range(self.next_token, self.next_token + added)
+        self.next_token += added
+        return after[i]
+
+
 class Value(_View[Component]):
     """One component of a value: type is css_parser's name (IDENT, DIMENSION, URI, ...).
 
-    The values of a PropertyValue know their property and index: assigning cssText replaces the component
-    at that index in the property's value, keeping the rest of its text as written. A Value made directly
-    from a component, Value(component), has no property and cannot be changed.
+    The values of a PropertyValue belong to its property: assigning cssText replaces the component in the
+    property's value, keeping the rest of its text as written, and assigning empty text removes it, with a
+    separator next to it. Values of the same PropertyValue keep their components when one of them adds or
+    removes components, also while iterating over it, which visits only the components that were there
+    when it began. A Value made directly from a component, Value(component), has no property and cannot be
+    changed, and nor can one whose component was removed, or whose property's value was changed in another
+    way after the Value was read.
 
     >>> prop = Property('margin', '1px  2px')
     >>> for v in prop.propertyValue:
-    ...     v.cssText = f'{v.value * 2}{v.dimension}'
+    ...     v.cssText = f'{v.value * 2}{v.dimension} 0'
     >>> prop.value
-    '2px  4px'
+    '2px 0  4px 0'
     """
 
-    __slots__ = ('_index', '_owner')
+    __slots__ = ('_slots', '_token')
 
-    def __init__(self, obj: Component, owner: KProperty | None = None, index: int = 0) -> None:
+    def __init__(self, obj: Component, slots: ComponentSlots | None = None, token: int = 0) -> None:
         super().__init__(obj)
-        self._owner = owner
-        self._index = index
+        self._slots = slots
+        self._token = token
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Value):
+            return False
+        if self._slots is None:
+            return other._slots is None and other._obj is self._obj
+        return other._slots is self._slots and other._token == self._token
+
+    def __hash__(self) -> int:
+        # Not the component, which changes when cssText is assigned
+        return id(self._obj) if self._slots is None else hash((id(self._slots), self._token))
 
     @property
     def cssText(self) -> str:
@@ -750,13 +807,12 @@ class Value(_View[Component]):
 
     @cssText.setter
     def cssText(self, text: str) -> None:
-        owner = self._owner
-        if owner is None:
+        slots = self._slots
+        if slots is None:
             raise AttributeError('cssText cannot be set for a Value that is not part of a PropertyValue')
-        owner.value = owner.parsed_value.text_with({self._index: text})
-        value = owner.parsed_value
-        if self._index < len(value):
-            self._obj = value[self._index]
+        component = slots.replace(self._token, text)
+        if component is not None:
+            self._obj = component
 
     @property
     def type(self) -> str:
@@ -794,14 +850,21 @@ class PropertyValue(_View[KProperty]):
     (2, '2px')
     """
 
-    __slots__ = ()
+    __slots__ = ('_component_slots',)
 
     def __init__(self, obj: KProperty | str = '') -> None:
         super().__init__(obj if isinstance(obj, KProperty) else KProperty(DETACHED_VALUE_NAME, obj))
+        self._component_slots: ComponentSlots | None = None
 
     @property
     def _value(self) -> KPropertyValue:
         return self._obj.parsed_value
+
+    def _slots(self) -> ComponentSlots:
+        slots = self._component_slots
+        if slots is None or not slots.current:
+            slots = self._component_slots = ComponentSlots(self._obj)
+        return slots
 
     @property
     def cssText(self) -> str:
@@ -819,23 +882,26 @@ class PropertyValue(_View[KProperty]):
         return len(self._value)
 
     def item(self, index: int) -> Value | None:
-        value = self._value
-        return Value(value[index], self._obj, index) if 0 <= index < len(value) else None
+        slots = self._slots()
+        value = slots.parsed
+        return Value(value[index], slots, slots.tokens[index]) if 0 <= index < len(value) else None
 
     def __getitem__(self, index: int) -> Value:
-        value = self._value
-        c = value[index]
-        return Value(c, self._obj, index % len(value))
+        slots = self._slots()
+        return Value(slots.parsed[index], slots, slots.tokens[index])
 
     def __iter__(self) -> Iterator[Value]:
-        # Assigning the cssText of a value changes the property's value, so each component is looked up
-        # again by its index
-        prop = self._obj
-        for index in range(len(prop.parsed_value)):
-            value = prop.parsed_value
-            if index >= len(value):
-                break
-            yield Value(value[index], prop, index)
+        # The components there when the iteration begins, found by their tokens, as assigning the cssText
+        # of a value can add or remove components
+        slots = self._slots()
+        for token in list(slots.tokens):
+            if not slots.current:
+                return  # the value was changed in another way
+            try:
+                i = slots.tokens.index(token)
+            except ValueError:
+                continue  # removed
+            yield Value(slots.parsed[i], slots, token)
 
 
 class Property(_View[KProperty]):
@@ -913,7 +979,9 @@ class CSSStyleDeclaration(_View[DeclarationBlock]):
     """A declaration block. Iteration, length, item() and getProperties() give the effective
     declarations; getProperties(all=True) gives every one, in order. Construct one from text, as in
     css_parser, CSSStyleDeclaration(cssText=''), or from a DeclarationBlock. parentRule is accepted and
-    ignored: assign the declaration to the style of a rule to put it in one."""
+    ignored, so parentRule is None until the declaration is the style of a rule: assign it to the style
+    of a rule to put it in one. (A declaration that pointed at a rule without being its style would be
+    copied, rather than kept live, when assigned as the style of another rule.)"""
 
     __slots__ = ()
 
@@ -923,7 +991,9 @@ class CSSStyleDeclaration(_View[DeclarationBlock]):
     @property
     def valid(self) -> bool:
         """Whether the block had no parse errors and every declaration in it, including those overridden
-        by later ones, is valid: see Property.valid.
+        by later ones, is valid: see Property.valid. The parse errors are those of the text the block was
+        parsed from, also as part of a stylesheet: they stay when declarations are changed, until cssText
+        is assigned.
 
         >>> CSSStyleDeclaration('margin: 1px 2px; color: red').valid
         True

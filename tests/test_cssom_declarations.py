@@ -414,3 +414,33 @@ def test_build_properties_checks_its_arguments() -> None:
     assert isinstance(prop, Property)
     assert prop.name == 'a'
     assert prop.parent is None
+
+
+def test_errors_of_blocks_in_sheets() -> None:
+    # The block of a rule of a parsed sheet has the parse errors of its text, which the sheet has too
+    css = (
+        'a { width: 1px; foo; color: red; & b { x; } } b { color: red } @font-face { bar; src: url(f) } '
+        'c { d: url(x y) } @page { baz; @top-left { qux; } }'
+    )
+    sheet = parse_stylesheet(css)
+    a, b, font_face, c, page = sheet.rules
+    assert isinstance(a, StyleRule)
+    assert isinstance(b, StyleRule)
+    assert isinstance(c, StyleRule)
+    assert isinstance(font_face, FontFaceRule)
+    assert isinstance(page, PageRule)
+    nested, margin = a.rules[0], page.rules[0]
+    assert isinstance(nested, StyleRule)
+    assert isinstance(margin, MarginRule)
+    assert [(e.kind, e.offset) for e in a.style.errors] == [('invalid-rule', css.index('foo'))]
+    assert [e.offset for e in nested.style.errors] == [css.index('{ x;') + 2]
+    assert b.style.errors == []
+    assert [e.offset for e in font_face.style.errors] == [css.index('bar')]
+    assert [e.kind for e in c.style.errors] == ['bad-url']
+    assert [e.offset for e in page.style.errors] == [css.index('baz')]
+    assert [e.offset for e in margin.style.errors] == [css.index('qux')]
+    in_blocks = [e for r in (a, nested, font_face, c, page, margin) for e in r.style.errors]
+    assert sorted(e.offset for e in sheet.errors) == sorted(e.offset for e in in_blocks)
+    # Assigning text replaces them
+    a.style = 'color: blue'
+    assert a.style.errors == []

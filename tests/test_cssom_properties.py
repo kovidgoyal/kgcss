@@ -206,9 +206,8 @@ def check_text_with(value: PropertyValue, name: str | None) -> None:
     assert value.text_with({i: c.css_text for i, c in enumerate(value)}) == value.css_text
     if not value or any(isinstance(c, Other | UnicodeRange) for c in value):
         return
-    # Replacing each with an identifier between spaces gives exactly those identifiers (the spaces
-    # keep them apart from neighbours), with the separators and their order unchanged
-    replaced = parse_value(value.text_with({i: f' kgcss{i} ' for i in range(len(value))}), property_name=name)
+    # Replacing each with an identifier gives exactly those identifiers, with the separators and their
+    # order unchanged: identifiers written next to each other, or a slash next to a *, are kept apart
     expected: list[tuple[str, object]] = []
     n = 0
     for item in value.items:
@@ -217,7 +216,14 @@ def check_text_with(value: PropertyValue, name: str | None) -> None:
         else:
             expected.append(('ident', f'kgcss{n}'))
             n += 1
-    assert [(c.type, getattr(c, 'value', None)) for c in replaced.items] == expected
+    # With a * before and a / after each, which would start comments if written next to each other
+    commented: list[tuple[str, object]] = []
+    for kind, v in expected:
+        commented += [('operator', '*'), (kind, v), ('separator', '/')] if kind == 'ident' else [(kind, v)]
+    for template, wanted in ((' kgcss{} ', expected), ('kgcss{}', expected), ('*kgcss{}/', commented)):
+        text = value.text_with({i: template.format(i) for i in range(len(value))})
+        replaced = parse_value(text, property_name=name)
+        assert [(c.type, getattr(c, 'value', None)) for c in replaced.items] == wanted, text
 
 
 @given(css_text)

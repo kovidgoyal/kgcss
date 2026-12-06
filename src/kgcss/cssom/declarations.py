@@ -390,7 +390,9 @@ class DeclarationBlock:
 
     @property
     def errors(self) -> list[ParseError]:
-        """Problems found when the block was parsed from text, with parse_style() or by assigning text."""
+        """Problems found when the block was parsed from text: with parse_style(), by assigning text, or as
+        the block of a rule of a parsed stylesheet (where they are in the sheet's errors too). They describe
+        that text: changing the declarations leaves them, assigning text replaces them."""
         errors = self._errors
         if errors is None:
             self._errors = errors = []

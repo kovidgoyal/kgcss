@@ -453,7 +453,7 @@ def test_values_are_writable() -> None:
         elif v.type == 'STRING':
             v.cssText = '"B C"'
     assert font.value == 'italic 10pt/1.2 "B C", serif'
-    # A write that removes components ends the iteration rather than failing
+    # Empty text removes the component, with a separator next to it, and the iteration goes on
     prop = Property('margin', '1px 2px 3px')
     seen = []
     for v in prop.propertyValue:
@@ -461,7 +461,43 @@ def test_values_are_writable() -> None:
         if v.cssText == '1px':
             v.cssText = ''
     assert prop.value == '2px 3px'
-    assert seen == ['1px', '3px']
+    assert seen == ['1px', '2px', '3px']
+    prop = Property('font-family', 'a, b, c')
+    values = list(prop.propertyValue)
+    values[0].cssText = ''
+    values[2].cssText = ' '
+    assert prop.value == 'b'
+    values[1].cssText = 'x'
+    assert prop.value == 'x'
+    with pytest.raises(ValueError, match='was removed'):
+        values[0].cssText = 'y'
+    # Writes that add components: each value keeps its own component, and the iteration visits only the
+    # components there when it began
+    prop = Property('margin', '1px 2px')
+    for v in prop.propertyValue:
+        v.cssText = v.cssText + ' 0'
+    assert prop.value == '1px 0 2px 0'
+    value = prop.propertyValue
+    first, last = value[0], value[-1]
+    first.cssText = 'a b c'
+    last.cssText = 'z'
+    assert prop.value == 'a b c 0 2px z'
+    assert (first.cssText, last.cssText, value[-1].cssText) == ('a', 'z', 'z')
+    # Values hash and compare alike before and after a write, and by their component in a PropertyValue
+    prop = Property('margin', '1px 2px')
+    value = prop.propertyValue
+    first = value[0]
+    seen_values = {first}
+    first.cssText = '5px'
+    assert first in seen_values
+    assert value[0] == first
+    assert value[1] != first
+    assert hash(value[0]) == hash(first)
+    # After a change of the property in another way, the values of before cannot be written
+    prop.value = '7px'
+    with pytest.raises(ValueError, match='was changed'):
+        first.cssText = '6px'
+    assert [v.cssText for v in value] == ['7px']
     # Values not from a property cannot be written
     lone = Value(kgcss.parse_value('red')[0])
     with pytest.raises(AttributeError, match='not part of a PropertyValue'):
@@ -520,3 +556,17 @@ def test_valid_descriptors() -> None:
         assert not parseString(css).cssRules[0].style.valid, css  # ty: ignore[missing-attribute]
     # Outside those rules, they are unknown properties
     assert not parseStyle('font-display: swap').valid
+    assert not parseStyle('src: url(f.woff2)').valid
+    assert not parseStyle('unicode-range: U+0-7F').valid
+
+
+def test_valid_in_sheets() -> None:
+    # The parse errors of the blocks of a sheet count, as for declarations parsed from text
+    sheet = parseString('a { width: 1px; foo; color: red } b { color: red } c { d: url(x y) } e { color: red }')
+    assert [r.style.valid for r in sheet.cssRules] == [False, True, False, True]  # ty: ignore[missing-attribute]
+    # They describe the text that was parsed, until it is replaced
+    style = sheet.cssRules[0].style  # ty: ignore[missing-attribute]
+    style.removeProperty('width')
+    assert not style.valid
+    style.cssText = 'color: red'
+    assert style.valid

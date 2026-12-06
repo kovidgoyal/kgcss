@@ -64,6 +64,8 @@ LENGTH_UNITS: Final = frozenset(
     )
 )  # fmt: skip
 ANGLE_UNITS: Final = frozenset(('deg', 'grad', 'rad', 'turn'))
+TIME_UNITS: Final = frozenset(('s', 'ms'))
+FREQUENCY_UNITS: Final = frozenset(('hz', 'khz'))
 # Math functions give a number, length, percentage or angle, depending on what is inside: see math_type()
 MATH_FUNCTIONS: Final = frozenset(
     (
@@ -130,10 +132,11 @@ MATH_IDENTS: Final = frozenset(('e', 'pi', 'infinity', '-infinity', 'nan', 'near
 
 
 def math_type(c: Component) -> str | None:
-    """The type of the result of a math function: 'number', 'length', 'percentage', 'length-percentage'
-    or 'angle'. None if c is not a math function, or its arguments mix types that cannot be combined or
-    use something else, such as var(), whose type is not known before computing. Products and quotients
-    are taken to have the type of their dimensioned operand: calc(2px / 1px) gives 'length', not 'number'."""
+    """The type of the result of a math function: 'number', 'length', 'percentage', 'length-percentage',
+    'angle', 'time' or 'frequency'. None if c is not a math function, or its arguments mix types that
+    cannot be combined or use something else, such as var(), whose type is not known before computing.
+    Products and quotients are taken to have the type of their dimensioned operand: calc(2px / 1px) gives
+    'length', not 'number'."""
     if not isinstance(c, Function):
         return None
     name = c.name.lower()
@@ -166,6 +169,10 @@ def collect_math_kinds(items: Sequence[Component], kinds: set[str]) -> bool:
                     kinds.add('length')
                 elif unit in ANGLE_UNITS:
                     kinds.add('angle')
+                elif unit in TIME_UNITS:
+                    kinds.add('time')
+                elif unit in FREQUENCY_UNITS:
+                    kinds.add('frequency')
                 else:
                     return False
             case Ident() if keyword(c) in MATH_IDENTS:
@@ -478,9 +485,14 @@ def is_percentage(c: Component, non_negative: bool = False) -> bool:
     return math_type(c) == 'percentage'
 
 
-def dimension_of(units: frozenset[str], non_negative: bool = False) -> Check:
+def dimension_of(units: frozenset[str], kind: str, non_negative: bool = False) -> Check:
+    """A dimension in one of units, or a math function whose result is of kind. As for other types, a math
+    function is not checked against the range: out of range values are clamped when computed."""
+
     def check(c: Component) -> bool:
-        return isinstance(c, Dimension) and c.unit.lower() in units and not (non_negative and c.value < 0)
+        if isinstance(c, Dimension):
+            return c.unit.lower() in units and not (non_negative and c.value < 0)
+        return math_type(c) == kind
 
     return check
 
@@ -546,8 +558,8 @@ INTEGER: Final = term(is_integer)
 PERCENTAGE: Final = term(is_percentage)
 PERCENTAGE_NN: Final = term(lambda c: is_percentage(c, non_negative=True))
 ANGLE: Final = term(is_angle)
-TIME_NN: Final = term(dimension_of(frozenset(('s', 'ms')), non_negative=True))
-FREQUENCY: Final = term(dimension_of(frozenset(('hz', 'khz')), non_negative=True))
+TIME_NN: Final = term(dimension_of(TIME_UNITS, 'time', non_negative=True))
+FREQUENCY: Final = term(dimension_of(FREQUENCY_UNITS, 'frequency', non_negative=True))
 COUNTER: Final = term(counter_function)
 ATTR: Final = term(function('attr'))
 LINE_WIDTH: Final = term(line_width)

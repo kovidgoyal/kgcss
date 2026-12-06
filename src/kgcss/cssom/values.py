@@ -226,11 +226,15 @@ class PropertyValue(Sequence[Component]):
     def text_with(self, replacements: Mapping[int, str]) -> str:
         """The text of this value with the components at the given indices (as in __getitem__, so
         separators are not counted, and negative indices count from the end) replaced by the given
-        text. Everything else, separators, comments and whitespace included, is kept as written, and
-        the replacement text is inserted as it is. Raises IndexError for an index out of range.
+        text. Everything else, separators, comments and whitespace included, is kept as written. Where
+        a replacement touches a neighbour with nothing between them, and writing them together would
+        merge them into one token or start a comment, a space is put between them. Raises IndexError
+        for an index out of range.
 
         >>> parse_value('1px  2px/*x*/, rgb(1, 2, 3)').text_with({0: '2px', -1: 'red'})
         '2px  2px/*x*/, red'
+        >>> parse_value('"a"b').text_with({0: 'x'})
+        'x b'
         """
         n = len(self._components)
         targets: dict[int, str] = {}  # component index (not negative) to its replacement
@@ -240,20 +244,31 @@ class PropertyValue(Sequence[Component]):
             targets[index % n] = text
         if not targets:
             return self._css_text
-        parts: list[str] = []
-        pos = component = 0
-        spans, source = self._spans, self._css_text
-        for i, item in enumerate(self._items):
-            if isinstance(item, Separator):
-                continue
-            text = targets.get(component)
-            component += 1
-            if text is not None:
-                start, end = spans[2 * i], spans[2 * i + 1]
-                parts.append(source[pos:start])
-                parts.append(text)
-                pos = end
-        parts.append(source[pos:])
+        items, spans, source = self._items, self._spans, self._css_text
+        # The text of each item, and whether it changed
+        texts: list[str] = []
+        changed: list[bool] = []
+        component = 0
+        for i, item in enumerate(items):
+            original = source[spans[2 * i] : spans[2 * i + 1]]
+            text = None
+            if not isinstance(item, Separator):
+                text = targets.get(component)
+                component += 1
+            texts.append(original if text is None else text)
+            changed.append(text is not None and text != original)
+        # The text after each item, up to the next one: whitespace and comments, and after the last
+        # item, the newline that keeps a final lone backslash one
+        gaps = [source[spans[2 * i + 1] : spans[2 * i + 2]] for i in range(len(items) - 1)] + [source[spans[-1] :]]
+        parts = [texts[0]]
+        for i in range(1, len(items)):
+            gap, left, right = gaps[i - 1], texts[i - 1], texts[i]
+            # What follows the right part counts: a backslash is a delimiter only before a newline
+            if not gap and (changed[i - 1] or changed[i]) and left and right and merges(left, right + gaps[i]):
+                gap = '  ' if HEX_ESCAPE_AT_END.search(left) else ' '
+            parts.append(gap)
+            parts.append(right)
+        parts.append(gaps[-1])
         return ''.join(parts)
 
     def text_without(self, index: int) -> str:
@@ -293,6 +308,13 @@ class PropertyValue(Sequence[Component]):
         if kept and is_lone_backslash(kept[-1]):
             parts.append(gap_after(kept[-1]))
         return ''.join(parts)
+
+
+def merges(left: str, right: str) -> bool:
+    """Whether the text of two parts of a value, written together, would not give the parts of each:
+    they would merge into one token, or start a comment."""
+    together = [c.css_text for c in parse_value(left + right).items]
+    return together != [c.css_text for c in parse_value(left).items] + [c.css_text for c in parse_value(right).items]
 
 
 # A hex escape at the end of text, not itself escaped (an even number of backslashes before it).

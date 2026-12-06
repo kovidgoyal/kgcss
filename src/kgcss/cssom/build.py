@@ -47,7 +47,7 @@ from kgcss.syntax import (
     Token,
     parse_block_contents,
 )
-from kgcss.tokenizer import TokenStream, TokenType
+from kgcss.tokenizer import ParseError, TokenStream, TokenType
 
 
 class Context(Enum):
@@ -304,14 +304,20 @@ class Builder:
 
 def build_block(
     owner: LazyBlockRule, block: Block, state: SheetState
-) -> tuple[Sequence[Declaration | Token], Sequence[Rule]]:
-    """Parse the block of a rule whose contents are materialized lazily."""
+) -> tuple[Sequence[Declaration | Token], Sequence[Rule], Sequence[ParseError]]:
+    """Parse the block of a rule whose contents are materialized lazily. Returns its declarations and
+    comments, its rules, and its parse errors, which are also reported to the sheet."""
     nodes = parse_block_contents(block)
     if not nodes.errors and not nodes.has_rules:
         # Hot: most blocks only have declarations and comments. The node list is used as it is,
         # which saves allocating objects the garbage collector has to track.
-        return cast('Sequence[Declaration | Token]', nodes), ()
-    return Builder(state, block.stream, owner.parent_style_sheet).block_contents(owner, nodes)
+        return cast('Sequence[Declaration | Token]', nodes), (), ()
+    items, rules = Builder(state, block.stream, owner.parent_style_sheet).block_contents(owner, nodes)
+    errors: Sequence[ParseError] = nodes.errors
+    if errors and rules and isinstance(owner, StyleRule) and (source := rules[0]._source) is not None:
+        # The declarations of a style rule come before its nested rules, whose errors are not theirs
+        errors = [e for e in errors if e.offset < source.pos]
+    return items, rules, errors
 
 
 def build_top_level(nodes: NodeList, sheet: Stylesheet) -> list[Rule]:
