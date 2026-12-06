@@ -35,7 +35,43 @@ As in css_parser, a sheet's ``cssText`` is ``bytes``, in the encoding of its
 types)``. Rules that css_parser did not know, such as ``@supports``, have the
 type ``UNKNOWN_RULE``, but their rules are available in ``cssRules``.
 
+Objects can be constructed as in css_parser: ``CSSStyleSheet()``,
+``CSSStyleRule(selectorText, style)``, ``CSSPageRule(selectorText, style)``,
+``CSSFontFaceRule(style)``, ``CSSMediaRule(mediaText)``,
+``CSSStyleDeclaration(cssText)``, ``Property(name, value, priority)`` and
+``PropertyValue(text)``. A declaration given as the style of a rule stays
+live. The same constructors, given a kgcss object instead, give its view.
+
+``valid`` says whether a property, or every declaration of a block, is valid.
+It follows :func:`kgcss.matches`, so it accepts newer properties and values,
+such as ``display: flex``, that css_parser rejected. Unknown property names
+are invalid, as in css_parser, and a value with ``var()`` is valid, as it can
+only be checked once computed. The components of a property's value are
+views too, and assigning their ``cssText`` changes that component in the
+property, keeping the rest of the value as written:
+
+.. doctest::
+
+   >>> from kgcss.compat import CSSStyleDeclaration, CSSStyleRule, CSSStyleSheet
+   >>> style = CSSStyleDeclaration(cssText='margin: 1px 2px; color: red')
+   >>> style.valid, CSSStyleDeclaration(cssText='width: 12pz').valid
+   (True, False)
+   >>> for value in style.getProperty('margin').propertyValue:
+   ...     value.cssText = f'{value.value * 2}{value.dimension}'
+   >>> style.getPropertyValue('margin')
+   '2px 4px'
+   >>> sheet = CSSStyleSheet()
+   >>> sheet.insertRule(CSSStyleRule('p', style))
+   0
+   >>> sheet.cssText
+   b'p {\n  margin: 2px 4px;\n  color: red;\n}'
+
 The facade does not reproduce css_parser's bugs: custom properties and
 ``var()`` are kept, escapes in selectors are preserved, and text is written
-as kgcss writes it. The single-line form of a declaration block writes strings
-with single quotes, so that it is safe in a ``style=""`` attribute.
+as kgcss writes it. That differs from css_parser in the details, so compare
+values rather than serialized text: declarations are indented by two spaces,
+every declaration of a rule ends with ``;``, and longhands come in the order
+of their grammar (the width, style and color of each border edge, where
+calibre's old normalizer gave color, style and width). The single-line form
+of a declaration block has no ``;`` after the last declaration, and writes
+strings with single quotes, so that it is safe in a ``style=""`` attribute.

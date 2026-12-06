@@ -237,9 +237,9 @@ Value grammar and shorthands
 .. autofunction:: kgcss.is_color
 .. data:: kgcss.grammar.PROPERTIES
 
-   The longhands that :func:`matches` knows: the edges of ``margin`` and
-   ``padding``, the width, style and color of the border edges, the parts of
-   ``list-style``, and the parts of ``font``.
+   The properties that :func:`matches` knows: those of CSS 2.1 and of the
+   CSS 3 modules of css_parser's validation profiles, the common properties
+   of e-books, and the shorthands that :func:`expand_shorthand` expands.
 .. autofunction:: kgcss.expand_shorthand
 .. autofunction:: kgcss.longhands
 .. autofunction:: kgcss.condense_shorthands

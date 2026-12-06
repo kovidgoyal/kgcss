@@ -198,6 +198,26 @@ def test_values(css: str) -> None:
             expected = [component_key(c) for j, c in enumerate(value) if j != i]
             if remaining.css_text and not any(isinstance(c, Other) for c in value):
                 assert [component_key(c) for c in remaining] == expected, (css, i)
+        check_text_with(value, name)
+
+
+def check_text_with(value: PropertyValue, name: str | None) -> None:
+    # Replacing the components with their own text changes nothing
+    assert value.text_with({i: c.css_text for i, c in enumerate(value)}) == value.css_text
+    if not value or any(isinstance(c, Other | UnicodeRange) for c in value):
+        return
+    # Replacing each with an identifier between spaces gives exactly those identifiers (the spaces
+    # keep them apart from neighbours), with the separators and their order unchanged
+    replaced = parse_value(value.text_with({i: f' kgcss{i} ' for i in range(len(value))}), property_name=name)
+    expected: list[tuple[str, object]] = []
+    n = 0
+    for item in value.items:
+        if isinstance(item, Separator):
+            expected.append(('separator', item.value))
+        else:
+            expected.append(('ident', f'kgcss{n}'))
+            n += 1
+    assert [(c.type, getattr(c, 'value', None)) for c in replaced.items] == expected
 
 
 @given(css_text)

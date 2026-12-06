@@ -51,8 +51,10 @@ def check_value(name: str, value: str, validate: bool = False) -> str:
     text around it when serialized: no top level ; or closing bracket,
     nothing unclosed, and no !important (use the priority). With validate,
     the value must also be non-empty and free of bad strings, bad URLs and any
-    other parse error.
+    other parse error. Raises TypeError if value is not a str.
     """
+    if not isinstance(value, str):
+        raise TypeError(f'The value for {name} must be a str, not {type(value).__name__}')
     text = f'{serialize_identifier(name)}:{value}'
     decl = parse_one_declaration(text)
     if not isinstance(decl, Declaration) or decl.end < len(text.rstrip(CSS_WHITESPACE)):

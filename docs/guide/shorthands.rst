@@ -4,15 +4,24 @@ Value grammar and shorthands
 The value grammar
 -----------------
 
-:func:`kgcss.matches` says whether a value is valid for a longhand property.
-It knows the longhands of the shorthands below (``margin-top``,
-``border-left-style``, ``list-style-type``, ``font-weight`` and so on, listed
-in :data:`kgcss.grammar.PROPERTIES`), and returns ``None`` for other
-properties. It follows the current specifications: CSS Values 4 units and
-math functions, CSS Color 4 colors, CSS Lists 3 counter styles, CSS Fonts 4
-weights. CSS-wide keywords such as ``inherit`` are valid for every property;
-a value with ``var()`` is valid for none, as its value is not known before it
-is computed.
+:func:`kgcss.matches` says whether a value is valid for a property. It knows
+the properties that e-books use and every property of css_parser's
+validation profiles: CSS 2.1 (with its aural properties), and the properties
+of CSS 3 Backgrounds and Borders, Basic UI, Color, Fonts (with the ``src``
+and ``unicode-range`` descriptors), Paged Media and Text, such as ``width``,
+``display``, ``text-align``, ``page-break-before`` and ``background``. They
+are listed in :data:`kgcss.grammar.PROPERTIES`. It returns ``None`` for
+other properties, and for custom properties.
+
+It follows the current specifications: CSS Values 4 units and math
+functions, CSS Color 4 colors, CSS Display 3, CSS Lists 3 counter styles, CSS
+Fonts 4 weights, several layers of backgrounds and so on, and rejects
+negative values where they are not allowed, which css_parser did not.
+CSS-wide keywords such as ``inherit`` are valid for every property; a value
+with ``var()``, ``env()`` or ``attr()`` is valid for none, as its value is
+not known before it is computed (``attr()`` is valid in ``content``, as in
+CSS 2.1). The shorthands below are valid when :func:`kgcss.expand_shorthand`
+can expand them.
 
 .. doctest::
 
@@ -21,7 +30,11 @@ is computed.
    (True, False)
    >>> kgcss.matches('padding-left', '-1em'), kgcss.matches('margin-left', '-1em')
    (False, True)
-   >>> kgcss.matches('font-weight', '750'), kgcss.matches('color', 'red')
+   >>> kgcss.matches('display', 'inline flow-root'), kgcss.matches('text-align', 'middle')
+   (True, False)
+   >>> kgcss.matches('margin', '1px 2px'), kgcss.matches('margin', '1px 2px 3px 4px 5px')
+   (True, False)
+   >>> kgcss.matches('font-weight', '750'), kgcss.matches('transform', 'none')
    (True, None)
 
 Shorthands

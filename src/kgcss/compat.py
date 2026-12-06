@@ -7,11 +7,28 @@ object, and the other way round. wrap() gives the view of a kgcss object and unw
 object of a view, so a program can use the Pythonic kgcss API and hand css_parser-style
 views to code, such as calibre's Edit book plugins, that expects the old names.
 
-It covers the parts of the css_parser API in common use: parsing, the rule list and its
-rule type constants, style rules, @media, @import, @font-face, @page, comments,
-declarations and properties, values, serialization and URLs. It does not reproduce
-css_parser's quirks: values that css_parser dropped (custom properties, var()) are kept,
-and text is serialized as kgcss serializes it.
+It covers the parts of the css_parser API in common use: parsing, constructing sheets,
+rules, declarations and values as css_parser does (CSSStyleSheet(), CSSStyleRule(selectorText,
+style), CSSStyleDeclaration(cssText), PropertyValue(text), ...), the rule list and its rule type
+constants, style rules, @media, @import, @font-face, @page, comments, declarations and
+properties, their validity (valid), values and their components, which can be changed one by
+one (Value.cssText), serialization and URLs.
+
+It does not reproduce css_parser's quirks: values that css_parser dropped (custom properties,
+var()) are kept, and validity follows the current specifications, as kgcss.matches() does, so
+display: flex is valid. Text is serialized as kgcss serializes it, which differs from
+css_parser in the details, so compare values rather than serialized text:
+
+- the declarations of a rule are indented by two spaces, rather than four, every declaration,
+  the last one too, ends with ;, and the closing brace is not indented,
+- the single-line form of a declaration block (getCssText(separator=' ')) has no ; after the
+  last declaration, whatever serializer preferences calibre set for css_parser, and writes
+  strings with single quotes, so that it is safe in style="",
+- kgcss.expand_shorthand() gives the longhands of a border in the order of the grammar, width,
+  style and color for each edge, where calibre's old normalizer gave color, style and width.
+
+>>> CSSStyleRule('a', 'color: red; margin: 0').cssText
+'a {\\n  color: red;\\n  margin: 0;\\n}'
 
 >>> sheet = parseString('a { color: red } @media print { b { margin: 0 } }')
 >>> [r.selectorText for r in sheet.cssRules.rulesOfType(CSSRule.STYLE_RULE)]
@@ -26,6 +43,7 @@ and text is serialized as kgcss serializes it.
 'blue'
 """
 
+import re
 from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from typing import ClassVar, Final, overload
 
@@ -58,6 +76,8 @@ from kgcss.cssom import Selector as KSelector
 from kgcss.cssom import SelectorList as KSelectorList
 from kgcss.cssom.rules import GroupingRule, RuleContainer
 from kgcss.cssom.values import Component, Dimension, Function, Url
+from kgcss.grammar import PROPERTIES, matches, uses_substitution
+from kgcss.shorthands import expand_shorthand, longhands
 
 __all__ = [
     'CSSCharsetRule',
@@ -276,9 +296,29 @@ def set_style(rule: StyleRule | FontFaceRule | PageRule | MarginRule, value: str
 
 
 class CSSStyleRule(CSSGroupingRule[StyleRule]):
-    """A style rule. cssRules has the rules nested in it (CSS nesting)."""
+    """A style rule. cssRules has the rules nested in it (CSS nesting).
+
+    Construct one as in css_parser, CSSStyleRule(selectorText=None, style=None), where style is a
+    CSSStyleDeclaration, which stays live, or the text of the declarations. The selector can be empty,
+    as for the rule of a style attribute. Or construct the view of a StyleRule, CSSStyleRule(rule).
+
+    >>> style = CSSStyleDeclaration('color: red')
+    >>> rule = CSSStyleRule(selectorText='', style=style)
+    >>> style.setProperty('color', 'blue')
+    >>> rule.style.getPropertyValue('color')
+    'blue'
+    """
 
     __slots__ = ()
+
+    def __init__(
+        self, selectorText: StyleRule | str | None = None, style: CSSStyleDeclaration | str | None = None
+    ) -> None:
+        # The constructor of StyleRule, unlike assigning selector_text, allows an empty selector
+        obj = selectorText if isinstance(selectorText, StyleRule) else StyleRule(selectorText or '')
+        super().__init__(obj)
+        if style is not None:
+            set_style(obj, style)
 
     @property
     def selectorText(self) -> str:
@@ -302,7 +342,13 @@ class CSSStyleRule(CSSGroupingRule[StyleRule]):
 
 
 class CSSMediaRule(CSSGroupingRule[MediaRule]):
+    """@media. Construct one as in css_parser, CSSMediaRule(mediaText='all'), or the view of a MediaRule,
+    CSSMediaRule(rule)."""
+
     __slots__ = ()
+
+    def __init__(self, mediaText: MediaRule | str = 'all') -> None:
+        super().__init__(mediaText if isinstance(mediaText, MediaRule) else MediaRule(mediaText))
 
     @property
     def media(self) -> MediaList:
@@ -310,9 +356,18 @@ class CSSMediaRule(CSSGroupingRule[MediaRule]):
 
 
 class CSSPageRule(CSSGroupingRule[PageRule]):
-    """@page: selectorText (such as :first), style, and the margin rules in cssRules"""
+    """@page: selectorText (such as :first), style, and the margin rules in cssRules. Construct one as in
+    css_parser, CSSPageRule(selectorText=None, style=None), or the view of a PageRule, CSSPageRule(rule)."""
 
     __slots__ = ()
+
+    def __init__(
+        self, selectorText: PageRule | str | None = None, style: CSSStyleDeclaration | str | None = None
+    ) -> None:
+        obj = selectorText if isinstance(selectorText, PageRule) else PageRule(selectorText or '')
+        super().__init__(obj)
+        if style is not None:
+            set_style(obj, style)
 
     @property
     def selectorText(self) -> str:
@@ -353,7 +408,18 @@ class CSSImportRule(CSSRule[ImportRule]):
 
 
 class CSSFontFaceRule(CSSRule[FontFaceRule]):
+    """@font-face. Construct one as in css_parser, CSSFontFaceRule(style=None), or the view of a
+    FontFaceRule, CSSFontFaceRule(rule)."""
+
     __slots__ = ()
+
+    def __init__(self, style: FontFaceRule | CSSStyleDeclaration | str | None = None) -> None:
+        if isinstance(style, FontFaceRule):
+            super().__init__(style)
+            return
+        super().__init__(FontFaceRule())
+        if style is not None:
+            set_style(self._obj, style)
 
     @property
     def style(self) -> CSSStyleDeclaration:
@@ -475,9 +541,13 @@ def unwrap_rule(rule: CSSRule | str) -> Rule | str:
 
 class CSSStyleSheet(_View[Stylesheet]):
     """A view of a Stylesheet. cssText is bytes, in the @charset encoding (UTF-8 by default), as in
-    css_parser."""
+    css_parser. Construct an empty sheet as in css_parser, CSSStyleSheet(href=None), or the view of a
+    Stylesheet, CSSStyleSheet(sheet)."""
 
     __slots__ = ()
+
+    def __init__(self, href: Stylesheet | str | None = None) -> None:
+        super().__init__(href if isinstance(href, Stylesheet) else Stylesheet(href=href))
 
     @property
     def cssRules(self) -> CSSRuleList:
@@ -609,14 +679,84 @@ VALUE_TYPES: Final[dict[str, str]] = {
 }  # fmt: skip
 
 
-class Value(_View[Component]):
-    """One component of a value: type is css_parser's name (IDENT, DIMENSION, URI, ...)."""
+# The name of the property of a PropertyValue made from text. A custom property, so it is parsed as written.
+DETACHED_VALUE_NAME: Final = '--kgcss-value'
+# The descriptors of @font-face whose values matches() knows: the others, such as font-weight, have a
+# different syntax from the property of the same name
+FONT_FACE_CHECKED: Final = frozenset(('src', 'unicode-range'))
+VENDOR_PREFIX: Final = re.compile(r'-[a-z0-9]+-')
 
-    __slots__ = ()
+
+def is_known_property(name: str) -> bool:
+    """Whether name is a property known to kgcss's value grammar or, as for stylelint's
+    property-no-unknown, to css-tree. A custom property or a name with a vendor prefix is known."""
+    name = name.lower()
+    if name.startswith('--') or name in PROPERTIES or VENDOR_PREFIX.match(name):
+        return True
+    from kgcss._css_data import CSS_TREE_PROPERTIES, PREVIOUSLY_KNOWN_PROPERTIES
+
+    return name in CSS_TREE_PROPERTIES or name in PREVIOUSLY_KNOWN_PROPERTIES
+
+
+def property_is_valid(prop: KProperty) -> bool:
+    """Whether a declaration is valid, as Property.valid says
+
+    >>> property_is_valid(KProperty('color', 'red')), property_is_valid(KProperty('color', '1px'))
+    (True, False)
+    """
+    name = prop.name
+    if name.startswith('--'):
+        return True
+    value = prop.value
+    if not value:
+        return False
+    block = prop.parent
+    rule = None if block is None else block.parent_rule
+    if isinstance(rule, FontFaceRule) and name not in FONT_FACE_CHECKED:
+        return True
+    if not isinstance(rule, FontFaceRule | PageRule) and not is_known_property(name):
+        return False
+    if uses_substitution(prop.parsed_value, allow_attr=False):
+        return True
+    if matches(name, value) is False:
+        return False
+    return not (longhands(name) and expand_shorthand(name, value) is None)
+
+
+class Value(_View[Component]):
+    """One component of a value: type is css_parser's name (IDENT, DIMENSION, URI, ...).
+
+    The values of a PropertyValue know their property and index: assigning cssText replaces the component
+    at that index in the property's value, keeping the rest of its text as written. A Value made directly
+    from a component, Value(component), has no property and cannot be changed.
+
+    >>> prop = Property('margin', '1px  2px')
+    >>> for v in prop.propertyValue:
+    ...     v.cssText = f'{v.value * 2}{v.dimension}'
+    >>> prop.value
+    '2px  4px'
+    """
+
+    __slots__ = ('_index', '_owner')
+
+    def __init__(self, obj: Component, owner: KProperty | None = None, index: int = 0) -> None:
+        super().__init__(obj)
+        self._owner = owner
+        self._index = index
 
     @property
     def cssText(self) -> str:
         return self._obj.css_text
+
+    @cssText.setter
+    def cssText(self, text: str) -> None:
+        owner = self._owner
+        if owner is None:
+            raise AttributeError('cssText cannot be set for a Value that is not part of a PropertyValue')
+        owner.value = owner.parsed_value.text_with({self._index: text})
+        value = owner.parsed_value
+        if self._index < len(value):
+            self._obj = value[self._index]
 
     @property
     def type(self) -> str:
@@ -644,9 +784,20 @@ class Value(_View[Component]):
 
 class PropertyValue(_View[KProperty]):
     """The parsed value of a property: its components, without the separators, as Value objects.
-    Assigning cssText changes the property."""
+    Assigning cssText changes the property, as does assigning the cssText of one of its values.
+
+    Construct one from the text of a value, as in css_parser, which gives the value of a property that
+    is in no declaration block, or from a Property.
+
+    >>> value = PropertyValue('1px 2px')
+    >>> len(value), value[1].cssText
+    (2, '2px')
+    """
 
     __slots__ = ()
+
+    def __init__(self, obj: KProperty | str = '') -> None:
+        super().__init__(obj if isinstance(obj, KProperty) else KProperty(DETACHED_VALUE_NAME, obj))
 
     @property
     def _value(self) -> KPropertyValue:
@@ -669,13 +820,22 @@ class PropertyValue(_View[KProperty]):
 
     def item(self, index: int) -> Value | None:
         value = self._value
-        return Value(value[index]) if 0 <= index < len(value) else None
+        return Value(value[index], self._obj, index) if 0 <= index < len(value) else None
 
     def __getitem__(self, index: int) -> Value:
-        return Value(self._value[index])
+        value = self._value
+        c = value[index]
+        return Value(c, self._obj, index % len(value))
 
     def __iter__(self) -> Iterator[Value]:
-        return (Value(c) for c in self._value)
+        # Assigning the cssText of a value changes the property's value, so each component is looked up
+        # again by its index
+        prop = self._obj
+        for index in range(len(prop.parsed_value)):
+            value = prop.parsed_value
+            if index >= len(value):
+                break
+            yield Value(value[index], prop, index)
 
 
 class Property(_View[KProperty]):
@@ -719,6 +879,28 @@ class Property(_View[KProperty]):
         return PropertyValue(self._obj)
 
     @property
+    def valid(self) -> bool:
+        """Whether the property is valid, as far as kgcss knows. A custom property always is. Any other one
+        is valid when its value is not empty, its name is known (to kgcss's value grammar or, as for
+        stylelint's property-no-unknown rule, to css-tree, or it has a vendor prefix), and its value uses
+        var(), env() or attr(), or kgcss.matches() does not say that it is invalid. Shorthands that
+        kgcss expands must also be expandable by kgcss.expand_shorthand().
+
+        In @font-face and @page, which have descriptors too, names are not checked, and in @font-face only
+        the values of src and unicode-range are, as the other descriptors have a syntax of their own.
+
+        Unlike css_parser, which knew few properties after CSS 2.1, this accepts newer properties and values,
+        such as display: flex and transform. Properties without a value grammar in kgcss are valid with any
+        value.
+
+        >>> Property('color', 'red').valid, Property('color', '1px').valid, Property('colour', 'red').valid
+        (True, False, False)
+        >>> Property('width', 'var(--w)').valid, Property('transform', 'scale(2)').valid
+        (True, True)
+        """
+        return property_is_valid(self._obj)
+
+    @property
     def cssText(self) -> str:
         priority = f' !{self._obj.priority}' if self._obj.priority else ''
         return f'{self._obj.name}: {self._obj.value}{priority}'
@@ -730,12 +912,28 @@ class Property(_View[KProperty]):
 class CSSStyleDeclaration(_View[DeclarationBlock]):
     """A declaration block. Iteration, length, item() and getProperties() give the effective
     declarations; getProperties(all=True) gives every one, in order. Construct one from text, as in
-    css_parser, or from a DeclarationBlock."""
+    css_parser, CSSStyleDeclaration(cssText=''), or from a DeclarationBlock. parentRule is accepted and
+    ignored: assign the declaration to the style of a rule to put it in one."""
 
     __slots__ = ()
 
-    def __init__(self, block: DeclarationBlock | str = '') -> None:
-        super().__init__(parse_style(block) if isinstance(block, str) else block)
+    def __init__(self, cssText: DeclarationBlock | str = '', parentRule: object = None) -> None:
+        super().__init__(parse_style(cssText) if isinstance(cssText, str) else cssText)
+
+    @property
+    def valid(self) -> bool:
+        """Whether the block had no parse errors and every declaration in it, including those overridden
+        by later ones, is valid: see Property.valid.
+
+        >>> CSSStyleDeclaration('margin: 1px 2px; color: red').valid
+        True
+        >>> CSSStyleDeclaration('width: 12pz').valid, CSSStyleDeclaration('colour: red').valid
+        (False, False)
+        """
+        block = self._obj
+        if block.errors:
+            return False
+        return all(property_is_valid(p) for p in block.items if isinstance(p, KProperty))
 
     @property
     def cssText(self) -> str:

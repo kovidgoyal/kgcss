@@ -117,6 +117,21 @@ removes one component with its separator:
    >>> block['background']
    'black fixed'
 
+:meth:`kgcss.PropertyValue.text_without` gives the text of a value without one
+component, and :meth:`kgcss.PropertyValue.text_with` the text with some
+components replaced, by their index as in ``value[i]``. Everything else, the
+separators, comments and whitespace, stays as written. To double every
+length, for example:
+
+.. doctest::
+
+   >>> prop = kgcss.parse_style('margin: 1px  auto /* x */ 2em').get_property('margin')
+   >>> value = prop.parsed_value
+   >>> lengths = {i: f'{c.value * 2}{c.unit}' for i, c in enumerate(value) if c.type == 'dimension'}
+   >>> prop.value = value.text_with(lengths)
+   >>> prop.value
+   '2px  auto /* x */ 4em'
+
 Custom properties and ``var()``
 -------------------------------
 

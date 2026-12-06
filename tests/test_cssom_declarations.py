@@ -238,6 +238,18 @@ def test_validation() -> None:
     # Structural problems are always errors
     with pytest.raises(InvalidValueError):
         Property('color', 'red; margin: 0')
+    # A value that is not text is an error, not stored as its str()
+    block = parse_style('color: red')
+    prop = block.get_property('color')
+    assert prop is not None
+    for bad in (('a', 'b'), 1, None, b'red'):
+        with pytest.raises(TypeError):
+            Property('x', bad)  # ty: ignore[invalid-argument-type]
+        with pytest.raises(TypeError):
+            prop.value = bad  # ty: ignore[invalid-assignment]
+        with pytest.raises(TypeError):
+            block.set('color', bad)  # ty: ignore[invalid-argument-type]
+    assert block['color'] == 'red'
 
 
 def test_literal_priority() -> None:

@@ -20,7 +20,7 @@ True
 
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
-from typing import Final, cast
+from typing import Final
 
 from kgcss.cssom.declarations import DeclarationBlock, Property
 from kgcss.cssom.values import Component, Function, Ident, Number, Separator, parse_value
@@ -156,7 +156,7 @@ def expand_font(text: str, items: Sequence[Component], initial: Mapping[str, str
         return None
     ans = {n: initial[n] for n in FONT_LONGHANDS}
     for k in ('font-style', 'font-variant', 'font-weight', 'font-stretch', 'font-size', 'line-height'):
-        if (v := cast('str | None', font.get(k))) is not None:
+        if (v := font.get(k)) is not None:
             ans[k] = v
     if (families := font.get('font-family')) is not None:
         ans['font-family'] = serialize_font_family(families)

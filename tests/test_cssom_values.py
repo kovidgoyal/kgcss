@@ -2,8 +2,11 @@
 
 """The object model: parsed values."""
 
+import doctest
+
 import pytest
 
+import kgcss.cssom.values
 from kgcss import Property, PropertyValue, StyleRule, parse_style, parse_stylesheet, parse_value
 from kgcss.cssom.values import (
     Dimension,
@@ -180,6 +183,51 @@ def test_equality() -> None:
 )
 def test_text_without(value: str, index: int, expected: str) -> None:
     assert parse_value(value).text_without(index) == expected
+
+
+@pytest.mark.parametrize(
+    ('value', 'replacements', 'expected'),
+    [
+        ('1px 2px', {0: '2px'}, '2px 2px'),
+        ('1px 2px', {-1: '4px'}, '1px 4px'),
+        ('1px 2px', {}, '1px 2px'),
+        ('1px 2px 3px', {0: 'a', 2: 'c'}, 'a 2px c'),
+        ('1px 2px 3px', {0: 'a', 1: 'b', 2: 'c'}, 'a b c'),
+        # Separators are not counted, and are kept as written
+        ('a, b ,c', {1: 'x', 2: 'y'}, 'a, x ,y'),
+        ('12px/1.2 serif', {1: '1.5'}, '12px/1.5 serif'),
+        ('12px / 1.2', {0: '1em', 1: '2'}, '1em / 2'),
+        ('a,b', {0: '', 1: ''}, ','),
+        # A function is one component, whatever its arguments
+        ('rgb(1, 2, 3) 1px', {0: 'red'}, 'red 1px'),
+        ('rgb(1, 2, 3) 1px', {1: '2px'}, 'rgb(1, 2, 3) 2px'),
+        ('calc(1px + 2px)  solid', {0: 'calc(2px * 2)'}, 'calc(2px * 2)  solid'),
+        # Comments and odd whitespace between components stay
+        ('a /* c */ b', {1: 'x'}, 'a /* c */ x'),
+        ('a/**/b', {0: 'x', 1: 'y'}, 'x/**/y'),
+        ('a\t\n  b', {0: 'x'}, 'x\t\n  b'),
+        ('url(x.png) no-repeat', {0: 'url("y.png")'}, 'url("y.png") no-repeat'),
+        ('\\31  a', {0: 'b'}, 'b a'),  # the space ending the escape is part of the component
+        ('U+0-7F, U+100', {1: 'U+200'}, 'U+0-7F, U+200'),
+    ],
+)
+def test_text_with(value: str, replacements: dict[int, str], expected: str) -> None:
+    pv = parse_value(value, property_name='unicode-range' if value.startswith('U+') else None)
+    assert pv.text_with(replacements) == expected
+
+
+def test_text_with_errors() -> None:
+    pv = parse_value('a, b')
+    for index in (2, -3):
+        with pytest.raises(IndexError):
+            pv.text_with({index: 'x'})
+    with pytest.raises(IndexError):
+        parse_value('').text_with({0: 'x'})
+    assert parse_value('').text_with({}) == ''
+
+
+def test_doctests() -> None:
+    assert doctest.testmod(kgcss.cssom.values).failed == 0
 
 
 def first_component(prop: Property) -> object:

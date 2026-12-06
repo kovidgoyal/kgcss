@@ -13,7 +13,7 @@ containing it.
 """
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import ClassVar, overload
 
@@ -222,6 +222,39 @@ class PropertyValue(Sequence[Component]):
 
     def __repr__(self) -> str:
         return f'<PropertyValue {self.css_text!r}>'
+
+    def text_with(self, replacements: Mapping[int, str]) -> str:
+        """The text of this value with the components at the given indices (as in __getitem__, so
+        separators are not counted, and negative indices count from the end) replaced by the given
+        text. Everything else, separators, comments and whitespace included, is kept as written, and
+        the replacement text is inserted as it is. Raises IndexError for an index out of range.
+
+        >>> parse_value('1px  2px/*x*/, rgb(1, 2, 3)').text_with({0: '2px', -1: 'red'})
+        '2px  2px/*x*/, red'
+        """
+        n = len(self._components)
+        targets: dict[int, str] = {}  # component index (not negative) to its replacement
+        for index, text in replacements.items():
+            if not -n <= index < n:
+                raise IndexError(f'component index out of range: {index}')
+            targets[index % n] = text
+        if not targets:
+            return self._css_text
+        parts: list[str] = []
+        pos = component = 0
+        spans, source = self._spans, self._css_text
+        for i, item in enumerate(self._items):
+            if isinstance(item, Separator):
+                continue
+            text = targets.get(component)
+            component += 1
+            if text is not None:
+                start, end = spans[2 * i], spans[2 * i + 1]
+                parts.append(source[pos:start])
+                parts.append(text)
+                pos = end
+        parts.append(source[pos:])
+        return ''.join(parts)
 
     def text_without(self, index: int) -> str:
         """The text of this value with the component at index removed, together with one adjacent

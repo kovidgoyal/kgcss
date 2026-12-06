@@ -12,7 +12,7 @@ import importlib
 import re
 from collections.abc import Callable
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -307,3 +307,216 @@ def test_property_api() -> None:
 def test_entry_points(name: str, fn: Callable[[], object]) -> None:
     assert fn() is not None
     assert name in kgcss.compat.__all__
+
+
+def observe_constructed(css: Any) -> list[object]:  # noqa: ANN401
+    """What a program that constructs css_parser objects sees. css has the classes of css_parser.css."""
+    seen: list[object] = []
+    # The snippets of the porting notes of the Editor Chains plugin
+    s = css.CSSStyleSheet()
+    r = css.CSSStyleRule()
+    r.cssText = '.a { color: red }'
+    s.insertRule(r)
+    seen.append((len(s.cssRules), s.cssRules[0].selectorText, s.cssRules[0].style.getPropertyValue('color')))
+    d = css.CSSStyleDeclaration(cssText='margin: 1px 2px; color: red')
+    seen.append(d.valid)
+    seen.append(css.CSSStyleDeclaration(cssText='width: 12pz').valid)
+    rule = css.CSSStyleRule(selectorText='', style=d)
+    seen.append(rule.selectorText)
+    for v in d.getProperty('margin').propertyValue:
+        v.cssText = f'{v.value * 2}{v.dimension}'
+    seen.append((d.getPropertyValue('margin'), rule.style.getPropertyValue('margin')))
+    pv = css.PropertyValue('1px 2px')
+    seen.append((len(pv), [v.cssText for v in pv]))
+    # Constructors with positional arguments
+    seen.append(css.CSSStyleDeclaration('color: red').getPropertyValue('color'))
+    r = css.CSSStyleRule('a', css.CSSStyleDeclaration('color: red'))
+    seen.append((r.selectorText, r.style.getPropertyValue('color')))
+    page = css.CSSPageRule(':first', css.CSSStyleDeclaration('margin: 1in'))
+    seen.append((page.selectorText, page.style.getPropertyValue('margin')))
+    font_face = css.CSSFontFaceRule(style=css.CSSStyleDeclaration('font-family: F'))
+    seen.append(font_face.style.getPropertyValue('font-family'))
+    seen.append((css.CSSMediaRule().media.mediaText, css.CSSMediaRule('print').media.mediaText))
+    # Changing values
+    d = css.CSSStyleDeclaration('border: 1px solid red; margin: 1px 2px 3px')
+    prop = d.getProperty('border')
+    prop.propertyValue[2].cssText = 'blue'
+    prop.propertyValue.item(0).cssText = '2px'
+    seen.append(d.getPropertyValue('border'))
+    margin = d.getProperty('margin').propertyValue
+    margin[-1].cssText = '4px'
+    seen.append(d.getPropertyValue('margin'))
+    # Validity
+    seen.append([css.Property(n, v).valid for n, v in (('color', 'red'), ('color', '1px'), ('colour', 'red'))])
+    blocks = [
+        '', 'color: red; foo: 1', 'width: 1px; width: abc', 'margin: 1px 2px 3px 4px 5px', 'margin: abc',
+        'font: bold 12px serif', 'text-align: middle', 'text-align: justify', 'display: block', 'display: foo',
+        'page-break-before: always', 'page-break-before: sometimes', 'color: 1px',
+        'background: url(x) no-repeat', 'z-index: 1.5', 'text-decoration: underline overline',
+    ]  # fmt: skip
+    seen.append([(b, css.CSSStyleDeclaration(b).valid) for b in blocks])
+    return seen
+
+
+def test_constructed_same_as_css_parser() -> None:
+    import logging
+
+    css_parser: ModuleType = pytest.importorskip('css_parser')
+    css_parser.log.setLevel(logging.CRITICAL)
+    real = observe_constructed(importlib.import_module('css_parser.css'))
+    ours = observe_constructed(kgcss.compat)
+    assert real == ours
+
+
+def test_constructed() -> None:
+    seen = observe_constructed(kgcss.compat)
+    assert seen[:4] == [(1, '.a', 'red'), True, False, '']
+    assert seen[4] == ('2px 4px', '2px 4px')
+    assert seen[5] == (2, ['1px', '2px'])
+    assert seen[-4:-2] == ['2px solid blue', '1px 2px 4px']
+    assert seen[-2] == [True, False, False]
+    assert [b for b, valid in cast('list[tuple[str, bool]]', seen[-1]) if valid] == [
+        '', 'font: bold 12px serif', 'text-align: justify', 'display: block', 'page-break-before: always',
+        'background: url(x) no-repeat', 'text-decoration: underline overline',
+    ]  # fmt: skip
+
+
+def test_constructors() -> None:
+    from kgcss.compat import (
+        CSSFontFaceRule,
+        CSSMediaRule,
+        CSSPageRule,
+        CSSStyleDeclaration,
+        CSSStyleRule,
+        PropertyValue,
+    )
+
+    # Wrapping kgcss objects works as before, and gives views of the same objects
+    sheet = kgcss.parse_stylesheet('a { color: red } @media print { b { c: d } } @page :first { margin: 0 } '
+                                   '@font-face { src: url(f) }')  # fmt: skip
+    for rule in sheet.rules:
+        view = wrap(rule)
+        assert type(view)(rule) == view
+        assert unwrap(view) is rule
+    assert unwrap(CSSStyleSheet(sheet)) is sheet
+    block = kgcss.parse_style('color: red')
+    assert unwrap(CSSStyleDeclaration(block)) is block
+    assert unwrap(CSSStyleDeclaration(cssText=block)) is block
+    # New objects
+    assert len(unwrap(CSSStyleSheet()).rules) == 0
+    assert unwrap(CSSStyleSheet('http://x/a.css')).href == 'http://x/a.css'
+    assert CSSStyleSheet(href='b.css').href == 'b.css'
+    assert isinstance(unwrap(CSSStyleRule()), kgcss.StyleRule)
+    assert CSSStyleRule().selectorText == ''
+    assert CSSStyleRule('a, b', 'color: red').cssText == 'a, b {\n  color: red;\n}'
+    assert CSSPageRule().selectorText == ''
+    assert CSSPageRule(style='margin: 1in').style.getPropertyValue('margin') == '1in'
+    assert CSSFontFaceRule('font-family: F').style.getPropertyValue('font-family') == 'F'
+    assert CSSFontFaceRule().style.length == 0
+    assert CSSMediaRule('print and (color)').media.mediaText == 'print and (color)'
+    assert CSSStyleDeclaration().cssText == ''
+    assert CSSStyleDeclaration(cssText='color: red', parentRule=None).getPropertyValue('color') == 'red'
+    # A style given as a view stays live, and can be applied to an existing rule
+    style = CSSStyleDeclaration('color: red')
+    rule = CSSStyleRule(sheet.rules[0], style=style)  # ty: ignore[invalid-argument-type]
+    assert unwrap(rule) is sheet.rules[0]
+    style.setProperty('color', 'blue')
+    assert sheet.rules[0].style['color'] == 'blue'
+    assert unwrap(rule.style) is unwrap(style)
+    # PropertyValue from text, or from a property
+    value = PropertyValue('1px  rgb(1, 2, 3) / 2px')
+    assert [v.cssText for v in value] == ['1px', 'rgb(1, 2, 3)', '2px']
+    assert value.cssText == '1px  rgb(1, 2, 3) / 2px'
+    assert len(PropertyValue()) == 0
+    prop = kgcss.Property('margin', '1px 2px')
+    assert len(PropertyValue(prop)) == 2
+    assert unwrap(kgcss.compat.Property(prop)) is prop
+
+
+def test_values_are_writable() -> None:
+    from kgcss.compat import Property, Value
+
+    prop = Property('margin', '1px /* a */  2px')
+    value = prop.propertyValue
+    value[0].cssText = '3px'
+    assert prop.value == '3px /* a */  2px'
+    # Values know their index, so a view can be written more than once, and its cssText follows
+    v = value[-1]
+    v.cssText = '4px'
+    assert isinstance(v.value, int)
+    v.cssText = f'{v.value * 2}{v.dimension}'
+    assert (v.cssText, prop.value) == ('8px', '3px /* a */  8px')
+    font = Property('font', 'italic 12px/1.2 "A", serif')
+    for v in font.propertyValue:
+        if v.type == 'DIMENSION':
+            v.cssText = '10pt'
+        elif v.type == 'STRING':
+            v.cssText = '"B C"'
+    assert font.value == 'italic 10pt/1.2 "B C", serif'
+    # A write that removes components ends the iteration rather than failing
+    prop = Property('margin', '1px 2px 3px')
+    seen = []
+    for v in prop.propertyValue:
+        seen.append(v.cssText)
+        if v.cssText == '1px':
+            v.cssText = ''
+    assert prop.value == '2px 3px'
+    assert seen == ['1px', '3px']
+    # Values not from a property cannot be written
+    lone = Value(kgcss.parse_value('red')[0])
+    with pytest.raises(AttributeError, match='not part of a PropertyValue'):
+        lone.cssText = 'blue'
+    assert lone.cssText == 'red'
+    # Values that are not text are an error, as in kgcss
+    with pytest.raises(TypeError):
+        Property('x', ('a', 'b'))
+
+
+@pytest.mark.parametrize(
+    ('css', 'valid'),
+    [
+        ('', True),
+        ('color: red; margin: 0 auto', True),
+        ('COLOR: RED', True),
+        ('color: red !important', True),
+        ('colour: red', False),  # unknown property
+        ('transform: rotate(10deg)', True),  # known, but without a grammar in kgcss
+        ('-webkit-hyphens: auto', True),  # vendor prefixes are not checked
+        ('--x: anything at all', True),
+        ('--x:', True),
+        ('width: var(--w)', True),  # valid until computed
+        ('margin: var(--a) 1px 2px 3px 4px', True),
+        ('color: rgb(var(--r), 0, 0)', True),
+        ('color:', False),
+        ('color: red; width: abc', False),
+        ('width: 1px; width: abc', False),  # overridden declarations count too
+        ('color: "abc', False),  # parse errors
+        ('color red; width: 1px', False),
+        ('a: url(x y)', False),
+        ('margin: 1px 2px 3px 4px 5px', False),  # a shorthand that cannot be expanded
+        ('font: 12px', False),
+        ('font: 12px serif', True),
+    ],
+)
+def test_valid(css: str, valid: bool) -> None:
+    style = parseStyle(css)
+    assert style.valid is valid
+    if not unwrap(style).errors and len(unwrap(style).items) == 1:
+        (prop,) = style.getProperties(all=True)
+        assert prop.valid is valid
+
+
+def test_valid_descriptors() -> None:
+    # Descriptor names are not checked in @font-face and @page, nor are the values of @font-face descriptors
+    # other than src and unicode-range, whose syntax differs from the properties of the same name
+    sheet = parseString(
+        '@font-face { font-family: F; src: url(f.woff2) format("woff2"); font-weight: 100 900; font-display: swap;'
+        ' unicode-range: U+0-7F } @page { size: A4; marks: crop; margin: 1in }'
+    )
+    for rule in sheet.cssRules:
+        assert rule.style.valid  # ty: ignore[missing-attribute]
+    for css in ('@font-face { src: "f.woff2" }', '@font-face { unicode-range: U+110000 }', '@page { size: A9 }',
+                '@page { margin: x }', '@font-face { font-weight: }'):  # fmt: skip
+        assert not parseString(css).cssRules[0].style.valid, css  # ty: ignore[missing-attribute]
+    # Outside those rules, they are unknown properties
+    assert not parseStyle('font-display: swap').valid
