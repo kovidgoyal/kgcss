@@ -1,6 +1,32 @@
 Changelog
 =========
 
+1.5.0
+-----
+
+- :func:`kgcss.matches` knows every property of css_parser's validation
+  profiles (CSS 2.1 and the CSS 3 modules it had) and the common properties
+  of e-books, about 180 in all, rather than only the longhands of the
+  shorthands. Values follow the current specifications. Shorthands that
+  :func:`kgcss.expand_shorthand` expands are valid when they can be expanded.
+  See :doc:`guide/shorthands`.
+- :meth:`kgcss.PropertyValue.text_with` gives the text of a value with some
+  components replaced, by their index, keeping the rest of the text as
+  written.
+- :mod:`kgcss.compat` fills the gaps found porting css_parser plugins:
+  objects can be constructed as in css_parser (``CSSStyleSheet()``,
+  ``CSSStyleRule(selectorText, style)``, ``CSSStyleDeclaration(cssText=...)``,
+  ``PropertyValue(text)`` and so on), ``Property.valid`` and
+  ``CSSStyleDeclaration.valid`` say whether declarations are valid, and
+  assigning the ``cssText`` of a component of a ``PropertyValue`` changes
+  that component in its property. See :doc:`guide/compat`.
+- The ``errors`` of the declaration block of a rule of a parsed sheet are the
+  parse errors of its text, as for blocks parsed from text.
+- Property values that are not ``str`` raise TypeError, rather than storing
+  their ``repr()``.
+- Compiler warnings are errors when building from a git checkout;
+  ``KGCSS_WERROR=0`` turns that off.
+
 1.4.1
 -----
 
